@@ -56,9 +56,9 @@ open /Applications/LitePic.app
 ## 📖 Hướng dẫn sử dụng
 
 ### 1. Bắt đầu lần đầu
-Khi mở ứng dụng lần đầu (chưa chọn thư mục ảnh nào), LitePic sẽ hiển thị khung hướng dẫn trực quan trên màn hình. Bạn chỉ cần:
-- **Click chuột vào khung** để chọn thư mục ảnh trên máy.
-- Hoặc **kéo thả thư mục/file ảnh từ Finder** thả trực tiếp vào khung.
+Khi mở ứng dụng lần đầu (chưa chọn nguồn ảnh nào), LitePic sẽ hiển thị khung hướng dẫn trực quan trên màn hình. Bạn chỉ cần:
+- **Click chuột vào khung** để chọn một hoặc nhiều file ảnh / ảnh động hoặc thư mục ảnh trên máy.
+- Hoặc **kéo thả ảnh / thư mục từ Finder** thả trực tiếp vào khung.
 
 ### 2. Các thao tác chuột & cử chỉ
 
@@ -72,11 +72,11 @@ Khi mở ứng dụng lần đầu (chưa chọn thư mục ảnh nào), LitePic
 | **Bấm giữ chuột 1.2s** (hoặc kéo rồi dừng 1.2s) | Bật lưới căn chỉnh desktop; thả chuột để hít vào ô gần nhất |
 | **Chuột phải vào widget** | Mở menu tuỳ chỉnh nhanh (Chuyển ảnh, Sao chép ảnh, Bỏ qua ảnh này, Kiểu khung...) |
 | **Kéo thả thư mục từ Finder vào** | Thêm thư mục đó vào danh sách trình chiếu |
-| **Kéo thả 1 bức ảnh từ Finder vào** | Thêm thư mục cha và ghim ngay bức ảnh đó lên desktop |
+| **Kéo thả file ảnh từ Finder vào** | Nhập trực tiếp file ảnh đã thả (không kéo theo cả thư mục chứa nếu chưa chọn) |
 
 ### 3. Bảng điều khiển Menu Bar
 Nhấp vào biểu tượng LitePic trên Menu Bar để tùy chỉnh:
-- **Thư mục ảnh:** Thêm/xoá thư mục ảnh, bật/tắt tuỳ chọn "Bao gồm cả thư mục con".
+- **Nguồn ảnh (File riêng & Album):** Chọn riêng một/nhiều file ảnh (`Chọn file ảnh…`), chọn cả thư mục (`Chọn thư mục ảnh…`), bổ sung thêm (`Thêm ảnh / thư mục…`), hoặc bật/tắt *"Bao gồm thư mục con"*.
 - **Nhịp đổi ảnh:** Chọn chu kỳ đổi ảnh (5s đến 1 giờ) hoặc bật đổi ngẫu nhiên.
 - **Kích thước widget:** 
   - *Tự động theo ảnh:* Giữ đúng tỉ lệ ảnh gốc, giới hạn theo cạnh lớn nhất.

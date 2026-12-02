@@ -70,49 +70,65 @@ enum ImageStore {
 
     // MARK: - Liệt kê
 
-    /// Liệt kê file ảnh trong các thư mục đã chọn (hỗ trợ nhiều thư mục / nhiều "album").
+    /// Liệt kê file ảnh trong các thư mục đã chọn và các file ảnh đơn lẻ (hỗ trợ nhiều "album" + file riêng).
     /// Được sắp xếp theo thứ tự chữ cái tự nhiên (như Finder) thay vì thứ tự thô ngẫu nhiên của APFS.
     /// Hỗ trợ quét đệ quy các thư mục con và loại trừ các ảnh đã bị bỏ qua.
-    static func files(in folders: [URL], includeSubfolders: Bool = true, excludedPaths: Set<String> = []) -> [URL] {
+    static func files(in folders: [URL],
+                      files singleFiles: [URL] = [],
+                      includeSubfolders: Bool = true,
+                      excludedPaths: Set<String> = []) -> [URL] {
         let fm = FileManager()
         var out: [URL] = []
+        var seen: Set<String> = []
         let excluded: Set<String> = excludedPaths.isEmpty ? [] : Set(
             excludedPaths.flatMap { p in [p, URL(fileURLWithPath: p).standardizedFileURL.path] }
         )
+
+        func accept(_ fileURL: URL) -> Bool {
+            guard supported.contains(fileURL.pathExtension.lowercased()) else { return false }
+            let std = fileURL.standardizedFileURL.path
+            if !excluded.isEmpty && (excluded.contains(fileURL.path) || excluded.contains(std)) {
+                return false
+            }
+            return seen.insert(std).inserted
+        }
+
         for folder in folders {
+            var matched: [URL] = []
             if includeSubfolders {
                 guard let enumerator = fm.enumerator(
                     at: folder,
                     includingPropertiesForKeys: [.isRegularFileKey],
                     options: [.skipsHiddenFiles, .skipsPackageDescendants]
                 ) else { continue }
-                var matched: [URL] = []
                 for case let fileURL as URL in enumerator {
-                    guard supported.contains(fileURL.pathExtension.lowercased()) else { continue }
-                    if !excluded.isEmpty && (excluded.contains(fileURL.path) || excluded.contains(fileURL.standardizedFileURL.path)) {
-                        continue
-                    }
-                    matched.append(fileURL)
+                    if accept(fileURL) { matched.append(fileURL) }
                 }
-                matched.sort { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-                out.append(contentsOf: matched)
             } else {
                 guard let items = try? fm.contentsOfDirectory(
                     at: folder,
                     includingPropertiesForKeys: nil,
                     options: [.skipsHiddenFiles, .skipsSubdirectoryDescendants]
                 ) else { continue }
-                let matched = items
-                    .filter {
-                        guard supported.contains($0.pathExtension.lowercased()) else { return false }
-                        if !excluded.isEmpty && (excluded.contains($0.path) || excluded.contains($0.standardizedFileURL.path)) {
-                            return false
-                        }
-                        return true
-                    }
-                    .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
-                out.append(contentsOf: matched)
+                for fileURL in items where accept(fileURL) {
+                    matched.append(fileURL)
+                }
             }
+            matched.sort { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+            out.append(contentsOf: matched)
+        }
+
+        if !singleFiles.isEmpty {
+            var extras: [URL] = []
+            for fileURL in singleFiles {
+                var isDir: ObjCBool = false
+                guard fm.fileExists(atPath: fileURL.path, isDirectory: &isDir),
+                      !isDir.boolValue,
+                      accept(fileURL) else { continue }
+                extras.append(fileURL)
+            }
+            extras.sort { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+            out.append(contentsOf: extras)
         }
         return out
     }

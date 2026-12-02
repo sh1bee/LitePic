@@ -240,6 +240,13 @@ final class WidgetInstance: NSObject {
             if !name.isEmpty {
                 title += " — \(name)"
             }
+        } else if let firstFile = settings.filePaths.first {
+            let name = URL(fileURLWithPath: firstFile).lastPathComponent
+            if !name.isEmpty {
+                title += settings.filePaths.count > 1
+                    ? " — \(name) (+\(settings.filePaths.count - 1))"
+                    : " — \(name)"
+            }
         } else {
             title += " (trống)"
         }
@@ -290,14 +297,16 @@ final class WidgetInstance: NSObject {
         }
         m.addItem(.separator())
 
+        add(m, "Chọn file ảnh…", #selector(chooseFiles))
         add(m, "Chọn thư mục ảnh…", #selector(chooseFolders))
-        if !settings.folderPaths.isEmpty {
-            add(m, "Bỏ thư mục (\(images.count) ảnh)", #selector(clearFolders))
+        if settings.hasSources {
+            add(m, "Thêm ảnh / thư mục…", #selector(addSources))
+            add(m, "Bỏ nguồn ảnh (\(images.count) ảnh)", #selector(clearSources))
         }
-        let gone = settings.missingFolders
+        let gone = settings.missingSources
         if !gone.isEmpty {
             let note = NSMenuItem(
-                title: "\(gone.count) thư mục không mở được (ổ chưa mount?)",
+                title: "\(gone.count) nguồn ảnh không mở được (ổ chưa mount?)",
                 action: nil, keyEquivalent: "")
             note.isEnabled = false
             m.addItem(note)
@@ -486,18 +495,19 @@ final class WidgetInstance: NSObject {
                 suppressAutoAdvance: Bool = false,
                 onComplete: (() -> Void)? = nil) {
         let folders = settings.folders
+        let singleFiles = settings.files
         let includeSub = settings.includeSubfolders
         let excluded = settings.excludedPaths
         let activeURL = widget.currentURL
 
-        watcher.watch(folders)
+        watcher.watch(Self.watchDirectories(folders: folders, files: singleFiles))
 
         reloadToken += 1
         let token = reloadToken
 
-        if folders.isEmpty {
+        if folders.isEmpty && singleFiles.isEmpty {
             finishReload(newImages: [],
-                         folderCount: 0,
+                         sourceSummary: "0 nguon",
                          currentFileChanged: false,
                          suppressAutoAdvance: suppressAutoAdvance,
                          onComplete: onComplete)
@@ -514,12 +524,13 @@ final class WidgetInstance: NSObject {
                 }
             }
             let newImages = ImageStore.files(in: folders,
+                                             files: singleFiles,
                                              includeSubfolders: includeSub,
                                              excludedPaths: excluded)
             DispatchQueue.main.async {
                 guard let self, self.reloadToken == token else { return }
                 self.finishReload(newImages: newImages,
-                                  folderCount: folders.count,
+                                  sourceSummary: "\(folders.count) thu muc, \(singleFiles.count) file le",
                                   currentFileChanged: currentFileChanged,
                                   suppressAutoAdvance: suppressAutoAdvance,
                                   onComplete: onComplete)
@@ -528,14 +539,14 @@ final class WidgetInstance: NSObject {
     }
 
     private func finishReload(newImages: [URL],
-                              folderCount: Int,
+                              sourceSummary: String,
                               currentFileChanged: Bool,
                               suppressAutoAdvance: Bool,
                               onComplete: (() -> Void)?) {
         let oldImages = images
         let currentPath = images.indices.contains(lastIndex) ? images[lastIndex].path : nil
 
-        Diag.log("reload[\(id)]: \(newImages.count) anh tu \(folderCount) thu muc")
+        Diag.log("reload[\(id)]: \(newImages.count) anh tu \(sourceSummary)")
 
         if newImages == oldImages && (!newImages.isEmpty || widget.isEmptyState) {
             onStateChanged?()
@@ -569,29 +580,118 @@ final class WidgetInstance: NSObject {
             history.removeAll()
             isOccluded = false
             widget.showEmpty { [weak self] in
-                self?.chooseFolders()
+                self?.chooseSources()
             }
         }
         onComplete?()
     }
 
-    @objc func chooseFolders() {
+    private static func watchDirectories(folders: [URL], files: [URL]) -> [URL] {
+        var seen: Set<String> = []
+        var out: [URL] = []
+        for u in folders {
+            let std = u.standardizedFileURL.path
+            if seen.insert(std).inserted { out.append(u) }
+        }
+        var extraParents: [URL] = []
+        for f in files {
+            let parent = f.deletingLastPathComponent()
+            let std = parent.standardizedFileURL.path
+            if seen.insert(std).inserted { extraParents.append(parent) }
+        }
+        extraParents.sort { $0.path < $1.path }
+        out.append(contentsOf: extraParents)
+        return out
+    }
+
+    private final class SourcePanelDelegate: NSObject, NSOpenSavePanelDelegate {
+        func panel(_ sender: Any, shouldEnable url: URL) -> Bool {
+            let vals = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])
+            if vals?.isPackage == true { return false }
+            if vals?.isDirectory == true { return true }
+            var isDir: ObjCBool = false
+            if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
+                return true
+            }
+            return ImageStore.supported.contains(url.pathExtension.lowercased())
+        }
+    }
+
+    private func pickSourceURLs(allowFiles: Bool, allowFolders: Bool, message: String) -> [URL]? {
         NSApp.activate(ignoringOtherApps: true)
         let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
+        let delegate = SourcePanelDelegate()
+        panel.delegate = delegate
+        panel.canChooseDirectories = allowFolders
+        panel.canChooseFiles = allowFiles
         panel.allowsMultipleSelection = true
         panel.canCreateDirectories = false
         panel.prompt = "Chọn"
-        panel.message = "Chọn một hoặc nhiều thư mục chứa ảnh"
-        guard panel.runModal() == .OK else { return }
-        settings.folderPaths = panel.urls.map(\.path)
+        panel.message = message
+        let response = withExtendedLifetime(delegate) {
+            panel.runModal()
+        }
+        return response == .OK ? panel.urls : nil
+    }
+
+    private func replaceSources(folders: [URL], files: [URL]) {
+        guard !folders.isEmpty || !files.isEmpty else { return }
+        _ = unexclude(files)
+        settings.pinnedURL = nil
+        widget.setPinned(false)
+        history.removeAll()
+        let folderList = folders.map(\.path)
+        let includeSub = settings.includeSubfolders
+        settings.folderPaths = folderList
+        settings.filePaths = files
+            .filter { !isFile($0, coveredBy: folderList, includeSubfolders: includeSub) }
+            .map(\.path)
         reload()
     }
 
-    @objc private func clearFolders() {
+    @objc func chooseFiles() {
+        guard let urls = pickSourceURLs(
+            allowFiles: true,
+            allowFolders: false,
+            message: "Chọn một hoặc nhiều file ảnh / ảnh động"
+        ) else { return }
+        replaceSources(folders: [], files: partitionURLs(urls).files)
+    }
+
+    @objc func chooseFolders() {
+        guard let urls = pickSourceURLs(
+            allowFiles: false,
+            allowFolders: true,
+            message: "Chọn một hoặc nhiều thư mục chứa ảnh"
+        ) else { return }
+        replaceSources(folders: partitionURLs(urls).folders, files: [])
+    }
+
+    @objc func chooseSources() {
+        guard let urls = pickSourceURLs(
+            allowFiles: true,
+            allowFolders: true,
+            message: "Chọn file ảnh hoặc thư mục chứa ảnh"
+        ) else { return }
+        let (folders, files) = partitionURLs(urls)
+        replaceSources(folders: folders, files: files)
+    }
+
+    @objc private func addSources() {
+        guard let urls = pickSourceURLs(
+            allowFiles: true,
+            allowFolders: true,
+            message: "Chọn thêm file ảnh hoặc thư mục"
+        ) else { return }
+        mergeAddedURLs(urls, pinSingleFile: false)
+    }
+
+    @objc private func clearSources() {
         reloadToken += 1
         settings.folderPaths = []
+        settings.filePaths = []
+        settings.pinnedURL = nil
+        widget.setPinned(false)
         images = []
         lastIndex = -1
         history.removeAll()
@@ -600,7 +700,7 @@ final class WidgetInstance: NSObject {
         timer?.invalidate()
         timer = nil
         widget.showEmpty { [weak self] in
-            self?.chooseFolders()
+            self?.chooseSources()
         }
         onStateChanged?()
     }
@@ -698,52 +798,110 @@ final class WidgetInstance: NSObject {
         onStateChanged?()
     }
 
-    private func adoptDroppedFiles(_ urls: [URL]) {
+    private func partitionURLs(_ urls: [URL]) -> (folders: [URL], files: [URL]) {
         let fm = FileManager.default
-        var paths = settings.folderPaths
-        var foldersChanged = false
-        var excludedChanged = false
-
-        let dropped = urls.filter {
-            ImageStore.supported.contains($0.pathExtension.lowercased())
-        }
-        if !dropped.isEmpty && !settings.excludedPaths.isEmpty {
-            var excluded = settings.excludedPaths
-            for u in dropped {
-                let std = u.standardizedFileURL.path
-                if excluded.remove(u.path) != nil { excludedChanged = true }
-                if excluded.remove(std) != nil { excludedChanged = true }
-                let extras = excluded.filter { URL(fileURLWithPath: $0).standardizedFileURL.path == std }
-                for extra in extras {
-                    excluded.remove(extra)
-                    excludedChanged = true
-                }
-            }
-            if excludedChanged {
-                settings.excludedPaths = excluded
-            }
-        }
+        var folders: [URL] = []
+        var files: [URL] = []
+        var seenFolders: Set<String> = []
+        var seenFiles: Set<String> = []
 
         for u in urls {
             var isDir: ObjCBool = false
             guard fm.fileExists(atPath: u.path, isDirectory: &isDir) else {
-                Diag.log("drop bo qua (khong ton tai): \(u.path)")
+                Diag.log("bo qua (khong ton tai): \(u.path)")
                 continue
             }
-            let folder = isDir.boolValue ? u : u.deletingLastPathComponent()
-            if !paths.contains(folder.path) {
-                paths.append(folder.path)
+            let std = u.standardizedFileURL.path
+            if isDir.boolValue {
+                if seenFolders.insert(std).inserted { folders.append(u) }
+            } else if ImageStore.supported.contains(u.pathExtension.lowercased()) {
+                if seenFiles.insert(std).inserted { files.append(u) }
+            }
+        }
+        return (folders, files)
+    }
+
+    private func isFile(_ file: URL, coveredBy folderPaths: [String], includeSubfolders: Bool) -> Bool {
+        let fileStd = file.standardizedFileURL.path
+        let parentStd = file.deletingLastPathComponent().standardizedFileURL.path
+        for dirPath in folderPaths {
+            let dirStd = URL(fileURLWithPath: dirPath).standardizedFileURL.path
+            if includeSubfolders {
+                let prefix = dirStd == "/" ? "/" : dirStd + "/"
+                if fileStd.hasPrefix(prefix) { return true }
+            } else if parentStd == dirStd {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func unexclude(_ urls: [URL]) -> Bool {
+        guard !urls.isEmpty, !settings.excludedPaths.isEmpty else { return false }
+        var excluded = settings.excludedPaths
+        var changed = false
+        let stdTargets = Set(urls.map { $0.standardizedFileURL.path })
+        for u in urls where excluded.remove(u.path) != nil { changed = true }
+        for std in stdTargets where excluded.remove(std) != nil { changed = true }
+        for existing in Array(excluded) where stdTargets.contains(URL(fileURLWithPath: existing).standardizedFileURL.path) {
+            excluded.remove(existing)
+            changed = true
+        }
+        if changed { settings.excludedPaths = excluded }
+        return changed
+    }
+
+    func adoptDroppedFiles(_ urls: [URL], onComplete: (() -> Void)? = nil) {
+        mergeAddedURLs(urls, pinSingleFile: true, onComplete: onComplete)
+    }
+
+    private func mergeAddedURLs(_ urls: [URL], pinSingleFile: Bool, onComplete: (() -> Void)? = nil) {
+        let (droppedDirs, droppedFiles) = partitionURLs(urls)
+        let excludedChanged = unexclude(droppedFiles)
+
+        var folderPaths = settings.folderPaths
+        var folderStdSet = Set(folderPaths.map { URL(fileURLWithPath: $0).standardizedFileURL.path })
+        var foldersChanged = false
+        for dir in droppedDirs {
+            let std = dir.standardizedFileURL.path
+            if !folderPaths.contains(dir.path) && folderStdSet.insert(std).inserted {
+                folderPaths.append(dir.path)
                 foldersChanged = true
             }
         }
-        let changed = foldersChanged || excludedChanged
-        Diag.log("drop[\(id)]: \(urls.count) muc, \(changed ? "co thay doi" : "khong doi gi")")
 
-        let applyDroppedSelection: () -> Void = { [weak self] in
+        let includeSub = settings.includeSubfolders
+        var filePaths = settings.filePaths
+        var filesChanged = false
+        if foldersChanged && !filePaths.isEmpty {
+            let kept = filePaths.filter {
+                !isFile(URL(fileURLWithPath: $0), coveredBy: folderPaths, includeSubfolders: includeSub)
+            }
+            if kept.count != filePaths.count {
+                filePaths = kept
+                filesChanged = true
+            }
+        }
+
+        var fileStdSet = Set(filePaths.map { URL(fileURLWithPath: $0).standardizedFileURL.path })
+        for f in droppedFiles {
+            guard !isFile(f, coveredBy: folderPaths, includeSubfolders: includeSub) else { continue }
+            let std = f.standardizedFileURL.path
+            if !filePaths.contains(f.path) && fileStdSet.insert(std).inserted {
+                filePaths.append(f.path)
+                filesChanged = true
+            }
+        }
+
+        let changed = foldersChanged || filesChanged || excludedChanged
+        Diag.log("source[\(id)]: \(urls.count) muc, \(changed ? "co thay doi" : "khong doi gi")")
+
+        let applySelection: () -> Void = { [weak self] in
             guard let self else { return }
-            guard let pick = dropped.first else {
+            guard let pick = droppedFiles.first else {
                 if foldersChanged { self.widget.settleNow() }
                 self.onStateChanged?()
+                onComplete?()
                 return
             }
             let pickStd = pick.standardizedFileURL.path
@@ -752,21 +910,23 @@ final class WidgetInstance: NSObject {
             }) {
                 self.lastIndex = i
                 self.widget.show(self.images[i], evenIfBusy: true, userInitiated: true)
-                self.settings.pinnedURL = self.images[i].path
-                self.widget.setPinned(true)
+                if pinSingleFile && droppedFiles.count == 1 && self.images.count > 1 {
+                    self.settings.pinnedURL = self.images[i].path
+                    self.widget.setPinned(true)
+                }
             } else if !self.images.isEmpty && self.lastIndex < 0 {
                 self.advance()
             }
             self.onStateChanged?()
+            onComplete?()
         }
 
-        if foldersChanged {
-            settings.folderPaths = paths
-        }
+        if foldersChanged { settings.folderPaths = folderPaths }
+        if filesChanged { settings.filePaths = filePaths }
         if changed {
-            reload(suppressAutoAdvance: dropped.first != nil, onComplete: applyDroppedSelection)
+            reload(suppressAutoAdvance: droppedFiles.first != nil, onComplete: applySelection)
         } else {
-            applyDroppedSelection()
+            applySelection()
         }
     }
 
@@ -893,7 +1053,7 @@ final class WidgetInstance: NSObject {
         }
         lastIndex = -1
         if images.isEmpty {
-            widget.showEmpty { [weak self] in self?.chooseFolders() }
+            widget.showEmpty { [weak self] in self?.chooseSources() }
         } else {
             advance()
         }

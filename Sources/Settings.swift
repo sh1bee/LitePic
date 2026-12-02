@@ -191,6 +191,7 @@ final class Settings {
 
     private enum K {
         static let folders       = "folders"
+        static let files         = "files"
         static let interval      = "interval"
         static let randomOn      = "randomInterval"
         static let minInterval   = "minInterval"
@@ -223,7 +224,7 @@ final class Settings {
         static let isHidden          = "isHidden"
 
         static let allKeys: [String] = [
-            folders, interval, randomOn, minInterval, maxInterval,
+            folders, files, interval, randomOn, minInterval, maxInterval,
             sizeMode, width, height, maxEdge, opacity,
             snapToGrid, renderScale, fillMode, levelMode, changeOnWake,
             pinned, frameStyle, posX, posY, includeSubfolders, excludedPaths,
@@ -237,12 +238,21 @@ final class Settings {
         widgetID == Self.defaultWidgetID ? name : "w.\(widgetID).\(name)"
     }
 
+    static func filesNamespace(for widgetID: String) -> String {
+        "\(widgetID).files"
+    }
+
+    private var filesBookmarkNamespace: String {
+        Self.filesNamespace(for: widgetID)
+    }
+
     /// Dọn sạch toàn bộ dữ liệu UserDefaults & bookmark khi người dùng xoá một khung phụ.
     func removeAllData() {
         for raw in K.allKeys {
             d.removeObject(forKey: k(raw))
         }
         Bookmarks.clear(namespace: widgetID)
+        Bookmarks.clear(namespace: filesBookmarkNamespace)
     }
 
     // MARK: - Nguồn ảnh
@@ -266,8 +276,27 @@ final class Settings {
         }
     }
 
+    /// Các file ảnh riêng lẻ do người dùng chọn trực tiếp (không quét cả thư mục cha).
+    var files: [URL] {
+        let paths = filePaths
+        let located = Bookmarks.resolve(paths, namespace: filesBookmarkNamespace)
+        return paths.map { located[$0] ?? URL(fileURLWithPath: $0) }
+    }
+
+    var filePaths: [String] {
+        get { d.stringArray(forKey: k(K.files)) ?? [] }
+        set {
+            d.set(newValue, forKey: k(K.files))
+            Bookmarks.save(newValue.map { URL(fileURLWithPath: $0) }, namespace: filesBookmarkNamespace)
+        }
+    }
+
+    var hasSources: Bool { !folderPaths.isEmpty || !filePaths.isEmpty }
+
     /// Thư mục đã chọn nhưng hiện không đọc được (ổ chưa mount, thư mục đã xoá).
     var missingFolders: [String] { Bookmarks.missing(folderPaths, namespace: widgetID) }
+    var missingFiles: [String] { Bookmarks.missing(filePaths, namespace: filesBookmarkNamespace) }
+    var missingSources: [String] { missingFolders + missingFiles }
 
     // MARK: - Tần suất đổi ảnh
 

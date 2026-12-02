@@ -15,6 +15,13 @@ import CoreServices
 final class FolderWatcher {
     init() {}
 
+    deinit { stop() }
+
+    private final class WeakBox {
+        weak var owner: FolderWatcher?
+        init(_ owner: FolderWatcher) { self.owner = owner }
+    }
+
     private var stream: FSEventStreamRef?
     private let queue = DispatchQueue(label: "local.litepic.watch", qos: .utility)
     /// Đường dẫn đang theo dõi — dùng để biết khi nào phải tạo lại stream.
@@ -31,25 +38,33 @@ final class FolderWatcher {
         guard !wanted.isEmpty else { return }
         paths = wanted
 
+        let box = WeakBox(self)
         var context = FSEventStreamContext(
             version: 0,
-            info: Unmanaged.passUnretained(self).toOpaque(),
-            retain: nil, release: nil, copyDescription: nil)
+            info: Unmanaged.passUnretained(box).toOpaque(),
+            retain: { ptr in
+                guard let ptr else { return nil }
+                return UnsafeRawPointer(Unmanaged<WeakBox>.fromOpaque(ptr).retain().toOpaque())
+            },
+            release: { ptr in
+                guard let ptr else { return }
+                Unmanaged<WeakBox>.fromOpaque(ptr).release()
+            },
+            copyDescription: nil)
 
         let flags = UInt32(kFSEventStreamCreateFlagUseCFTypes
                            | kFSEventStreamCreateFlagFileEvents
                            | kFSEventStreamCreateFlagNoDefer)
 
-        // Chữ ký: (stream, info, soSuKien, conDuong, co, context)
-        // `info` là con trỏ tuỳ ý (Optional), `conDuong` thì không — phải đọc
-        // thẳng, không `guard let`.
-        let callback: FSEventStreamCallback = { _, info, count, rawPaths, _, _ in
+        // Khi bật `kFSEventStreamCreateFlagUseCFTypes`, `rawPaths` là `CFArray` chứa các `CFString`,
+        // KHÔNG phải mảng C của `CFString`.
+        let callback: FSEventStreamCallback = { _, info, _, rawPaths, _, _ in
             guard let info else { return }
-            let self_ = Unmanaged<FolderWatcher>.fromOpaque(info).takeUnretainedValue()
-            let paths = rawPaths.bindMemory(to: CFString.self, capacity: count)
+            let weakBox = Unmanaged<WeakBox>.fromOpaque(info).takeUnretainedValue()
+            let cfPaths = Unmanaged<CFArray>.fromOpaque(rawPaths).takeUnretainedValue()
+            let paths = cfPaths as? [String] ?? []
             var relevant = false
-            for i in 0..<count {
-                let p = paths[i] as String
+            for p in paths {
                 Diag.log("FSEvent: \(p)")
                 let u = URL(fileURLWithPath: p)
                 let name = u.lastPathComponent
@@ -63,10 +78,10 @@ final class FolderWatcher {
             guard relevant else { return }
             // PHẢI bắn về main queue. FSEvents gọi callback trên `queue` (luồng
             // phụ), còn `onChange` lại đụng vào `rescanPending`/`rescanScheduled`
-            // của AppController — những biến đó main thread cũng đọc/ghi. Gọi
+            // của WidgetInstance — những biến đó main thread cũng đọc/ghi. Gọi
             // thẳng từ luồng phụ là data race, AppKit cũng không an toàn khi bị
             // gọi sai luồng.
-            DispatchQueue.main.async { self_.onChange?() }
+            DispatchQueue.main.async { weakBox.owner?.onChange?() }
         }
 
         guard let s = FSEventStreamCreate(

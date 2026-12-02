@@ -536,7 +536,7 @@ final class ImageCanvas: NSView {
 final class EmptyStateView: NSView {
     private let visualEffect = NSVisualEffectView()
     private let iconView = NSImageView()
-    private let label = NSTextField(labelWithString: "Kéo thả thư mục ảnh vào đây\nhoặc Bấm để chọn thư mục")
+    private let label = NSTextField(labelWithString: "Kéo thả ảnh hoặc thư mục vào đây\nhoặc Bấm để chọn nguồn ảnh")
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -721,6 +721,7 @@ final class WidgetWindow {
 
         let w = NSWindow(contentRect: view.frame, styleMask: [.borderless],
                          backing: .buffered, defer: false)
+        w.isReleasedWhenClosed = false
         window = w
 
         // Vị trí thật do `layout()` đặt; ở đây chỉ cần một khung tạm cho tới lúc đó.

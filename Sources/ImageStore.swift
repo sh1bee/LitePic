@@ -336,7 +336,9 @@ enum ImageStore {
         }
         lock.unlock()
 
-        let v = try? url.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+        var freshURL = URL(fileURLWithPath: path)
+        freshURL.removeAllCachedResourceValues()
+        let v = try? freshURL.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
         let mtime = Int(v?.contentModificationDate?.timeIntervalSince1970 ?? 0)
         let size = v?.fileSize ?? 0
         let raw = "\(path)|\(mtime)|\(size)"

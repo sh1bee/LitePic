@@ -340,7 +340,10 @@ final class Settings {
     }
 
     var levelMode: LevelMode {
-        get { LevelMode(rawValue: d.integer(forKey: k(K.levelMode))) ?? .floating }
+        get {
+            guard d.object(forKey: k(K.levelMode)) != nil else { return .floating }
+            return LevelMode(rawValue: d.integer(forKey: k(K.levelMode))) ?? .floating
+        }
         set { d.set(newValue.rawValue, forKey: k(K.levelMode)) }
     }
 
@@ -351,7 +354,10 @@ final class Settings {
     }
 
     var frameStyle: FrameStyle {
-        get { FrameStyle(rawValue: d.integer(forKey: k(K.frameStyle))) ?? .shadow }
+        get {
+            guard d.object(forKey: k(K.frameStyle)) != nil else { return .shadow }
+            return FrameStyle(rawValue: d.integer(forKey: k(K.frameStyle))) ?? .shadow
+        }
         set { d.set(newValue.rawValue, forKey: k(K.frameStyle)) }
     }
 

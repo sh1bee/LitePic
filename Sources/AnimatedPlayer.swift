@@ -137,6 +137,7 @@ final class AnimatedPlayer {
 
     /// Chỉ đọc/ghi trên Main Thread.
     private var generation: UInt64 = 0
+    private var playGeneration: UInt64 = 0
     private var steps: [AnimationPlan.Step] = []
     private var stepCursor: Int = 0
     private var loopLimit: Int = 0
@@ -280,6 +281,7 @@ final class AnimatedPlayer {
 
     private func stopTimerAndPrefetch() {
         isPlaying = false
+        playGeneration &+= 1
         timer?.cancel()
         timer = nil
         prefetchedStep = nil
@@ -362,6 +364,7 @@ final class AnimatedPlayer {
         prefetchingStep = stepIndex
         displayPrefetchOnArrival = displayImmediatelyWhenReady
         let gen = generation
+        let playGen = playGeneration
         let frameIndex = steps[stepIndex].frameIndex
 
         decodeQueue.async { [weak self] in
@@ -377,7 +380,7 @@ final class AnimatedPlayer {
                 ]
                 let cg = CGImageSourceCreateThumbnailAtIndex(src, frameIndex, opts as CFDictionary)
                 DispatchQueue.main.async {
-                    guard self.generation == gen else { return }
+                    guard self.generation == gen, self.playGeneration == playGen else { return }
                     let showNow = self.displayPrefetchOnArrival && self.prefetchingStep == stepIndex
                     if self.prefetchingStep == stepIndex {
                         self.isPrefetching = false

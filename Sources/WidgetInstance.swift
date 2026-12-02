@@ -537,7 +537,7 @@ final class WidgetInstance: NSObject {
 
         Diag.log("reload[\(id)]: \(newImages.count) anh tu \(folderCount) thu muc")
 
-        if newImages == oldImages {
+        if newImages == oldImages && (!newImages.isEmpty || widget.isEmptyState) {
             onStateChanged?()
             if currentFileChanged, let cur = widget.currentURL {
                 widget.show(cur)
@@ -576,6 +576,7 @@ final class WidgetInstance: NSObject {
     }
 
     @objc func chooseFolders() {
+        NSApp.activate(ignoringOtherApps: true)
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false

@@ -67,6 +67,7 @@ Khi mở ứng dụng lần đầu (chưa chọn thư mục ảnh nào), LitePic
 | **Vuốt 2 ngón Trackpad** (hoặc lăn chuột) | Lật ảnh Kế tiếp hoặc Quay lại ảnh trước |
 | **Rê chuột vào ảnh** | Hiện 3 nút điều khiển nhanh (`‹` lùi ảnh, `›` qua ảnh, `📌` ghim ảnh) |
 | **Nhấp đúp chuột** | Mở Finder và chọn ảnh đang hiển thị |
+| **Rê & kéo 4 góc ảnh** *(+ giữ `Shift`)* | Thay đổi kích thước tự do giữ tỉ lệ *(hoặc bẻ tỉ lệ tự do khi giữ `Shift`)* |
 | **Kéo thả tự do** | Di chuyển widget đến bất kỳ vị trí nào trên màn hình |
 | **Bấm giữ chuột 1.2s** (hoặc kéo rồi dừng 1.2s) | Bật lưới căn chỉnh desktop; thả chuột để hít vào ô gần nhất |
 | **Chuột phải vào widget** | Mở menu tuỳ chỉnh nhanh (Chuyển ảnh, Sao chép ảnh, Bỏ qua ảnh này, Kiểu khung...) |
@@ -131,7 +132,7 @@ LitePic được thiết kế theo triết lý tối giản: không framework tr
 ```
 
 ### Bộ nhớ đệm 3 tầng (ImageStore)
-1. **RAM Cache (LRU 3 ảnh):** Giữ tối đa 3 ảnh đã giải mã để lật ảnh tức thì mà không tiêu tốn RAM (chỉ chiếm ~4–8 MB).
+1. **RAM Cache (LRU 4 ảnh):** Giữ tối đa 4 ảnh đã giải mã để lật ảnh tức thì mà không tiêu tốn RAM (chỉ chiếm ~5 MB).
 2. **Disk Cache (`~/Library/Caches/LitePic`):** Lưu ảnh đã resize theo kích thước khung hình, truy xuất nhanh ~5ms.
 3. **Ảnh gốc:** Giải mã tuần tự ngầm trên `decodeQueue` (phân luồng QoS `.utility` khi chạy tự động và `.userInitiated` khi người dùng bấm lật ảnh), không khóa Main Thread.
 

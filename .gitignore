@@ -13,3 +13,11 @@ bench.sh
 # Developer notes and internal documentation (local only)
 BUGS.md
 CHAT.MD
+UPDATE.MD
+
+# Archives and web sandbox scaffold files (never push)
+*.zip
+.env*
+package.json
+tsconfig.json
+vite.config.ts

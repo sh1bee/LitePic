@@ -459,12 +459,7 @@ final class ImageCanvas: NSView {
             }
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            al.frame = bounds
-            al.contentsScale = window?.backingScaleFactor ?? 2.0
-            al.contentsGravity = fill ? .resizeAspectFill : .resizeAspect
-            al.cornerRadius = cornerRadius
-            al.cornerCurve = .continuous
-            al.masksToBounds = cornerRadius > 0
+            configureAnimLayer(al)
             al.contents = cg
             al.isHidden = false
             CATransaction.commit()
@@ -483,16 +478,20 @@ final class ImageCanvas: NSView {
         }
     }
 
-    private func syncAnimLayer() {
-        guard let al = animLayer, !al.isHidden else { return }
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
+    private func configureAnimLayer(_ al: CALayer) {
         al.frame = bounds
         al.contentsScale = window?.backingScaleFactor ?? 2.0
         al.contentsGravity = fill ? .resizeAspectFill : .resizeAspect
         al.cornerRadius = cornerRadius
         al.cornerCurve = .continuous
-        al.masksToBounds = cornerRadius > 0
+        al.masksToBounds = true
+    }
+
+    private func syncAnimLayer() {
+        guard let al = animLayer, !al.isHidden else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        configureAnimLayer(al)
         CATransaction.commit()
     }
 
@@ -1007,7 +1006,7 @@ final class WidgetWindow {
         guard isGhosted != effective else { return }
         isGhosted = effective
         let targetAlpha = effectiveAlpha
-        if animated {
+        if animated && window.isVisible {
             NSAnimationContext.runAnimationGroup { ctx in
                 ctx.duration = 0.18
                 ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
@@ -1587,7 +1586,8 @@ private var imageOrigin: NSPoint {
     // MARK: - Thay đổi kích thước (Resize)
 
     var visualWidgetRect: NSRect {
-        let r = isEmptyState ? emptyView.frame : targetImageRect
+        if isEmptyState { return emptyView.frame }
+        let r = targetImageRect
         return NSRect(
             x: r.minX - frameInset,
             y: r.minY - frameInset - frameBottom,

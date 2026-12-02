@@ -20,12 +20,12 @@ import CryptoKit
 /// cho lần xem đầu tiên của mỗi ảnh, và chỉ những ảnh thật sự được xem.
 enum ImageStore {
     static let supported: Set<String> = [
-        "jpg", "jpeg", "png", "heic", "heif", "gif", "tif", "tiff", "bmp", "webp",
+        "jpg", "jpeg", "png", "apng", "heic", "heif", "gif", "tif", "tiff", "bmp", "webp",
     ]
 
     /// Mỗi ảnh giữ trong RAM bao nhiêu byte: rộng × cao × 4.
-    /// 768px ngang ≈ 1.3 MB, nên 3 ảnh là ~4 MB.
-    private static let memLimit = 3
+    /// 768px ngang ≈ 1.3 MB, nên 4 ảnh là ~5 MB (đủ mượt kể cả khi chạy nhiều khung).
+    private static let memLimit = 4
 
     /// Tổng dung lượng cache trên đĩa được phép. 64 MB là dư cho vài trăm ảnh
     /// ở mức 1280px; vượt ngưỡng thì xoá bản cũ nhất.
@@ -74,7 +74,7 @@ enum ImageStore {
     /// Được sắp xếp theo thứ tự chữ cái tự nhiên (như Finder) thay vì thứ tự thô ngẫu nhiên của APFS.
     /// Hỗ trợ quét đệ quy các thư mục con và loại trừ các ảnh đã bị bỏ qua.
     static func files(in folders: [URL], includeSubfolders: Bool = true, excludedPaths: Set<String> = []) -> [URL] {
-        let fm = FileManager.default
+        let fm = FileManager()
         var out: [URL] = []
         let excluded: Set<String> = excludedPaths.isEmpty ? [] : Set(
             excludedPaths.flatMap { p in [p, URL(fileURLWithPath: p).standardizedFileURL.path] }
@@ -209,10 +209,11 @@ enum ImageStore {
 
         let decodeWork = {
             autoreleasepool {
-                // Cache đĩa: JPEG nhỏ, giải mã 100% ngoài luồng chính bằng decodeThumbnail
-                // thay vì NSImage(contentsOf:) — NSImage(contentsOf:) trì hoãn việc giải mã
-                // tới lúc vẽ trên main thread và giữ cache ngầm của hệ thống.
-                if FileManager.default.fileExists(atPath: file.path),
+                // Ảnh động (GIF/WebP/APNG nhiều frame) không dùng cache JPEG tĩnh
+                // để giữ nguyên kênh alpha (trong suốt) của frame 0 và tránh ghi rác.
+                let animated = AnimatedPlayer.isAnimated(url)
+                if !animated,
+                   FileManager.default.fileExists(atPath: file.path),
                    let cg = self.decodeThumbnail(of: file, maxPixel: CGFloat(pixel)) {
                     let hit = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
                     self.remember(key, hit)
@@ -220,22 +221,15 @@ enum ImageStore {
                     return
                 }
                 // Lạnh: giải mã ảnh gốc — ở đây, không phải trên luồng chính.
-                //
-                // Đo được: mỗi lần giải mã ảnh gốc 4K làm tiến trình tăng ~7 MB
-                // và KHÔNG bao giờ xuống lại, dù ảnh đó sau đó bị bỏ khỏi RAM. Đó là
-                // bộ giải mã JPEG của ImageIO giữ lại bộ đệm giải mã đầy đủ
-                // (3840×2160×4 = 31.6 MB) cho lần đọc kế tiếp cùng file đó.
-                //
-                // `CACHE_RESOLVED_IMAGES` bật thì ImageIO cache lại ảnh đã giải mã
-                // theo đường dẫn — tức là giữ nguyên ảnh 4K trong RAM. Tắt hẳn:
-                // ta đã có cache riêng ở tầng trên, không cần ImageIO nhớ gì thêm.
                 guard let cg = self.decodeThumbnail(of: url, maxPixel: CGFloat(pixel)) else {
                     DispatchQueue.main.async { completion(nil) }
                     return
                 }
                 let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
                 self.remember(key, img)
-                self.writeCache(cg, to: file)
+                if !animated {
+                    self.writeCache(cg, to: file)
+                }
                 DispatchQueue.main.async { completion(img) }
             }
         }
@@ -269,6 +263,31 @@ enum ImageStore {
         sizeMemo.removeAll()
         keyMemo.removeAll()
         lock.unlock()
+    }
+
+    /// Chỉ xoá bộ nhớ đệm metadata (`keyMemo`, `sizeMemo`) khi FSEvents báo có
+    /// thay đổi trong thư mục.
+    ///
+    /// Giữ nguyên `memCache`: ảnh không đổi sẽ tính ra cùng khoá `path|mtime|size`
+    /// và vẫn trúng RAM/disk cache; ảnh bị sửa đè tại chỗ sẽ cho khoá mới và
+    /// được giải mã lại sạch sẽ.
+    static func invalidateMetadata() {
+        lock.lock()
+        sizeMemo.removeAll()
+        keyMemo.removeAll()
+        lock.unlock()
+    }
+
+    /// Khoá đã ghi nhớ gần nhất của `url` (không chạm đĩa).
+    static func cachedKey(for url: URL) -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return keyMemo[url.path]
+    }
+
+    /// Tính khoá nội dung hiện tại của `url` (theo `path|mtime|size`).
+    static func contentKey(for url: URL) -> String {
+        cacheKey(for: url)
     }
 
     // MARK: - Giải mã và ghi cache
@@ -340,24 +359,31 @@ enum ImageStore {
     /// tồn tại từ các lần đổi cấu hình, tốn gấp đôi dung lượng cần thiết.
     /// `keepPixels == nil` nghĩa là giữ tất cả (chỉ còn chặn trần dung lượng).
     static func pruneCache(keepPixels pixels: Int?) {
+        pruneCache(keepBuckets: pixels.map { Set([$0]) })
+    }
+
+    /// Giữ lại các mức pixel đang được một hoặc nhiều widget sử dụng; xoá mức thừa.
+    static func pruneCache(keepBuckets buckets: Set<Int>?) {
         // Cùng lý do như `clearCache()`: đây là thao tác **xoá file**, mà file
         // đó có thể đang được `writeCache` ghi trên `decodeQueue`. Đưa cùng một
         // hàng đợi nối tiếp thì không còn việc xoá nhầm file đang gửi.
         decodeQueue.async {
-            autoreleasepool { pruneCacheNow(keepPixels: pixels) }
+            autoreleasepool { pruneCacheNow(keepBuckets: buckets) }
         }
     }
 
-    private static func pruneCacheNow(keepPixels pixels: Int?) {
+    private static func pruneCacheNow(keepBuckets buckets: Set<Int>?) {
         let fm = FileManager.default
         guard let items = try? fm.contentsOfDirectory(
             at: cacheDir,
             includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey]
         ) else { return }
 
+        let suffixes = buckets?.map { "-\($0).jpg" }
         var keep: [URL] = []
         for u in items {
-            if let p = pixels, !u.lastPathComponent.hasSuffix("-\(p).jpg") {
+            if let suffixes, !suffixes.isEmpty,
+               !suffixes.contains(where: { u.lastPathComponent.hasSuffix($0) }) {
                 try? fm.removeItem(at: u)          // mức cache không còn dùng
             } else {
                 keep.append(u)

@@ -47,11 +47,11 @@ enum FrameStyle: Int, CaseIterable {
     /// sổ cắt bóng, để lại một cạnh thẳng cứng cắt ngang góc bo.
     var pad: CGFloat {
         switch self {
-        case .none:    return 0    // không bóng -> ảnh áp sát mép cửa sổ
-        case .shadow:  return 26
-        case .glass:   return 10
-        case .polaroid: return 8
-        case .film:    return 8
+        case .none:     return 0    // không bóng -> ảnh áp sát mép cửa sổ
+        case .shadow:   return 26
+        case .glass:    return 22
+        case .polaroid: return 24
+        case .film:     return 24
         }
     }
 
@@ -82,6 +82,16 @@ enum FrameStyle: Int, CaseIterable {
         }
     }
 
+    /// Bo góc của viền ngoài cùng — dùng cho `shadowPath` trên `container`.
+    var outerCorner: CGFloat {
+        switch self {
+        case .none, .shadow: return 20
+        case .polaroid:      return 2
+        case .film:          return 4
+        case .glass:         return 16
+        }
+    }
+
     /// Vẽ lớp trang trí quanh anh. `imageRect` là vung anh trong toa do container.
     func decorate(in container: NSView, imageRect: NSRect) {
         container.subviews
@@ -101,10 +111,9 @@ enum FrameStyle: Int, CaseIterable {
             let bg = FrameDecoration(frame: r)
             bg.wantsLayer = true
             bg.layer?.backgroundColor = NSColor.white.cgColor
-            bg.layer?.shadowColor = NSColor.black.cgColor
-            bg.layer?.shadowOpacity = 0.30
-            bg.layer?.shadowRadius = 12
-            bg.layer?.shadowOffset = CGSize(width: 0, height: -5)
+            bg.layer?.cornerRadius = outerCorner
+            // Bóng đổ do `container.layer` đảm nhiệm qua `updateShadowPath()` để
+            // không bị vẽ 2 lớp bóng chồng nhau.
             container.addSubview(bg, positioned: .below, relativeTo: nil)
 
         case .film:
@@ -113,7 +122,7 @@ enum FrameStyle: Int, CaseIterable {
             let bg = FrameDecoration(frame: r)
             bg.wantsLayer = true
             bg.layer?.backgroundColor = NSColor(white: 0.10, alpha: 1).cgColor
-            bg.layer?.cornerRadius = 4
+            bg.layer?.cornerRadius = outerCorner
             // Răng cưa: hai hàng lỗ chấm chạy DỌC hai bên trong.
             //
             // Hai lỗi chồng lên nhau ở đây:
@@ -148,11 +157,24 @@ enum FrameStyle: Int, CaseIterable {
                            width: imageRect.width + i * 2, height: imageRect.height + i * 2)
             let g = FrameDecoration(frame: r)
             g.wantsLayer = true
-            g.layer?.cornerRadius = 16
+            g.layer?.cornerRadius = outerCorner
+            g.layer?.cornerCurve = .continuous
             g.layer?.masksToBounds = true
-            g.layer?.backgroundColor = NSColor.white.withAlphaComponent(0.10).cgColor
             g.layer?.borderWidth = 1
             g.layer?.borderColor = NSColor.white.withAlphaComponent(0.35).cgColor
+
+            // Dùng NSVisualEffectView thật để tạo hiệu ứng kính mờ phía sau cửa sổ.
+            let ve = NSVisualEffectView(frame: g.bounds)
+            ve.material = .hudWindow
+            ve.blendingMode = .behindWindow
+            ve.state = .active
+            ve.autoresizingMask = [.width, .height]
+            ve.wantsLayer = true
+            ve.layer?.cornerRadius = outerCorner
+            ve.layer?.cornerCurve = .continuous
+            ve.layer?.masksToBounds = true
+            g.addSubview(ve)
+
             container.addSubview(g, positioned: .below, relativeTo: nil)
         }
     }

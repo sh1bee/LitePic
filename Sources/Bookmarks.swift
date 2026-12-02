@@ -19,22 +19,18 @@ import AppKit
 /// thư mục rồi khởi động lại, app vẫn tự giải mã 24 ảnh (CPU 1.25s) dù danh
 /// sách trong tuỳ chọn đã rỗng.
 enum Bookmarks {
-    private static let key = "litepic.folderBookmarks"
+    private static let defaultKey = "litepic.folderBookmarks"
 
-    /// Một cặp: đường dẫn đã chọn + bookmark của nó.
-    ///
-    /// Cần cặp chứ không chỉ bookmark, vì phải ánh xạ ngược bookmark về đúng mục
-    /// trong danh sách mà người dùng đã chọn.
-    private struct Entry: Codable {
-        let path: String
-        let data: Data
+    private static func storageKey(for namespace: String) -> String {
+        namespace == Settings.defaultWidgetID ? defaultKey : "\(defaultKey).\(namespace)"
     }
 
     /// Ghi lại bookmark cho danh sách thư mục vừa chọn.
     ///
     /// Ghi kèm danh sách rỗng thì phải XOÁ luôn mục cũ, không được giữ lại — nếu
     /// không thì "Bỏ thư mục" trong menu chỉ dọn đúng một nửa vụ việc.
-    static func save(_ folders: [URL]) {
+    static func save(_ folders: [URL], namespace: String = Settings.defaultWidgetID) {
+        let key = storageKey(for: namespace)
         guard !folders.isEmpty else {
             UserDefaults.standard.removeObject(forKey: key)
             return
@@ -48,35 +44,73 @@ enum Bookmarks {
         UserDefaults.standard.set(entries, forKey: key)
     }
 
+    static func clear(namespace: String) {
+        UserDefaults.standard.removeObject(forKey: storageKey(for: namespace))
+    }
+
     /// Ánh xạ `đường dẫn đã chọn` → `vị trí hiện tại`.
     ///
-    /// Chỉ trả về mục nào còn đọc được; mục không còn thì không có entry nào, và
-    /// người dùng đơn giản là điều khiển thay cho giá trị cũ.
-    private static func currentLocations() -> [String: URL] {
+    /// Chỉ trả về mục nào còn đọc được; nếu bookmark đã cũ (`stale`), tự làm
+    /// mới lại dữ liệu bookmark trong `UserDefaults`.
+    private static func currentLocations(namespace: String) -> [String: URL] {
+        let key = storageKey(for: namespace)
         let fm = FileManager.default
+        let rawEntries = UserDefaults.standard.array(forKey: key) as? [[String: Any]] ?? []
         var out: [String: URL] = [:]
-        for e in UserDefaults.standard.array(forKey: key) as? [[String: Any]] ?? [] {
-            guard let path = e["path"] as? String, let data = e["data"] as? Data else { continue }
+        var updatedEntries: [[String: Any]] = []
+        updatedEntries.reserveCapacity(rawEntries.count)
+        var needsSave = false
+
+        for e in rawEntries {
+            guard let path = e["path"] as? String, let data = e["data"] as? Data else {
+                updatedEntries.append(e)
+                continue
+            }
             var stale = false
             guard let u = try? URL(resolvingBookmarkData: data,
                                    options: [],   // không có .minimalBookmark ở phía đọc
                                    relativeTo: nil,
                                    bookmarkDataIsStale: &stale),
-                  fm.isReadableFile(atPath: u.path) else { continue }
+                  fm.isReadableFile(atPath: u.path) else {
+                updatedEntries.append(e)
+                continue
+            }
             out[path] = u
+            if stale,
+               let fresh = try? u.bookmarkData(options: .minimalBookmark,
+                                               includingResourceValuesForKeys: nil,
+                                               relativeTo: nil) {
+                var refreshed = e
+                refreshed["data"] = fresh
+                updatedEntries.append(refreshed)
+                needsSave = true
+            } else {
+                updatedEntries.append(e)
+            }
+        }
+        if needsSave {
+            UserDefaults.standard.set(updatedEntries, forKey: key)
         }
         return out
     }
 
     /// Vị trí hiện tại cho từng thư mục đã chọn — giữ nguyên thứ tự của danh
     /// sách gốc.
-    static func resolve(_ paths: [String]) -> [String: URL] {
-        paths.isEmpty ? [:] : currentLocations()
+    static func resolve(_ paths: [String], namespace: String = Settings.defaultWidgetID) -> [String: URL] {
+        paths.isEmpty ? [:] : currentLocations(namespace: namespace)
     }
 
-    /// Thư mục đã chọn mà hiện không đọc được — thường là ổ chưa mount.
-    static func missing(_ paths: [String]) -> [String] {
+    /// Thư mục đã chọn mà hiện không đọc được — kiểm tra cả vị trí đã giải từ
+    /// bookmark để không báo lỗi giả khi thư mục chỉ bị đổi tên hoặc di chuyển.
+    static func missing(_ paths: [String], namespace: String = Settings.defaultWidgetID) -> [String] {
+        guard !paths.isEmpty else { return [] }
         let fm = FileManager.default
-        return paths.filter { !fm.isReadableFile(atPath: $0) }
+        let located = currentLocations(namespace: namespace)
+        return paths.filter { path in
+            if let resolved = located[path], fm.isReadableFile(atPath: resolved.path) {
+                return false
+            }
+            return !fm.isReadableFile(atPath: path)
+        }
     }
 }

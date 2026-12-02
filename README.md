@@ -8,6 +8,9 @@
 ## ✨ Điểm nổi bật
 
 - ⚡️ **Cực kỳ nhẹ & tiết kiệm pin:** Viết hoàn toàn bằng Swift + AppKit thuần (không WebKit, không Electron). Tiêu thụ chỉ ~10–15 MB RAM, 0% CPU lúc nghỉ, tự động tạm dừng bộ đếm đổi ảnh khi widget bị che khuất hoặc màn hình tắt.
+- 🎞️ **Ảnh động siêu tiết kiệm điện (GIF, Animated WebP, APNG, HEICS):** Streaming vòng 2-frame trên nhân tiết kiệm điện (E-core `.utility`), đẩy thẳng `CGImage` lên GPU (`CALayer.contents`), tự động giới hạn FPS, ngủ đông sau N vòng lặp, và tự đóng băng về 0% CPU khi bật Low Power Mode, dùng pin, bị che khuất hoặc màn hình ngủ.
+- 🪟 **Đa khung ảnh (Multi-Widget):** Tạo tới 6 khung ảnh độc lập trên desktop — mỗi khung có thư mục ảnh, kiểu khung, vị trí, nhịp đổi và cấu hình ảnh động riêng, dùng chung 1 bộ nhớ đệm `ImageStore` siêu nhẹ.
+- 👻 **Khoá xuyên chuột (Click-through / Ghost Mode) & Ẩn nhanh:** Khoá cố định khung để bấm chuột xuyên xuống app bên dưới, tuỳ chọn tự mờ nhẹ khi con trỏ đi ngang qua để đọc chữ bên dưới, và 1 click ẩn/hiện nhanh toàn bộ khung từ Menu Bar (0% CPU khi ẩn).
 - 🖼️ **Trình chiếu ảnh mượt mà:** Hiệu ứng chuyển cảnh crossfade 60fps mượt mà, giải mã ảnh ngầm (background queue) với bộ nhớ đệm 3 tầng thông minh (RAM LRU ➔ Cache đĩa ➔ File gốc), không làm khựng giao diện.
 - 🧲 **Lưới hít thông minh (Smart Grid Snapping):** Bấm giữ 1.2s (hoặc kéo rồi dừng yên 1.2s) để kích hoạt hệ thống lưới ô desktop, tự động hít widget vào vị trí ngay ngắn, cân đối.
 - 🎨 **Phong cách khung ảnh đa dạng:** 5 kiểu khung tích hợp (Không khung viền, Bóng đổ mềm, Polaroid kinh điển, Cuộn phim hoài cổ, Kính mờ Frosted Glass).
@@ -78,6 +81,9 @@ Nhấp vào biểu tượng LitePic trên Menu Bar để tùy chỉnh:
   - *Tự động theo ảnh:* Giữ đúng tỉ lệ ảnh gốc, giới hạn theo cạnh lớn nhất.
   - *Cố định:* Đặt kích thước chiều rộng/chiều cao cố định, hỗ trợ chế độ vừa khung (Fit) hoặc lấp đầy khung (Fill).
 - **Kiểu khung:** Đổi qua lại giữa 5 phong cách khung ảnh.
+- **Ảnh động:** Tuỳ biến chế độ phát (*Tự phát* / *Chỉ khi rê chuột* / *Tắt*), trần FPS (10–30fps), chất lượng giải mã (480px / 640px / Sắc nét), giới hạn số vòng lặp trước khi tự nghỉ, tốc độ phát (0.5×–1.5×), và chốt tiết kiệm điện (*Dừng khi Nguồn điện thấp*, *Chỉ chạy khi cắm sạc*).
+- **Ẩn/Hiện nhanh & Đa khung ảnh:** Ẩn/hiện tức thì toàn bộ hoặc từng khung ảnh, thêm tối đa 6 khung độc lập (tự động sắp xếp vào ô trống trên màn hình), và khoá/mở khoá nhanh từ Menu Bar.
+- **Khoá xuyên chuột & Mờ khi rê chuột qua (Ghost Mode):** Bấm xuyên qua widget khi làm việc; khi bật *Mờ khi rê chuột qua*, khung tự làm mờ nhẹ lúc con trỏ lướt ngang để đọc nội dung phía sau.
 - **Tầng hiển thị (Window Level):** 
   - *Luôn nổi:* Nằm trên các cửa sổ ứng dụng khác.
   - *Trên Wallpaper:* Nằm phẳng dưới các cửa sổ ứng dụng (tự động nâng lên khi bị che khuất).

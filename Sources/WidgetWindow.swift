@@ -17,6 +17,11 @@ enum ResizeCorner {
 
 extension NSCursor {
     static let nwseResizeCursor: NSCursor = {
+        #if compiler(>=6.0)
+        if #available(macOS 15.0, *) {
+            return NSCursor.frameResize(position: .topLeft, directions: .all)
+        }
+        #endif
         let sel = Selector(("_windowResizeNorthWestSouthEastCursor"))
         if NSCursor.responds(to: sel),
            let cursor = NSCursor.perform(sel)?.takeUnretainedValue() as? NSCursor {
@@ -26,6 +31,11 @@ extension NSCursor {
     }()
 
     static let neswResizeCursor: NSCursor = {
+        #if compiler(>=6.0)
+        if #available(macOS 15.0, *) {
+            return NSCursor.frameResize(position: .topRight, directions: .all)
+        }
+        #endif
         let sel = Selector(("_windowResizeNorthEastSouthWestCursor"))
         if NSCursor.responds(to: sel),
            let cursor = NSCursor.perform(sel)?.takeUnretainedValue() as? NSCursor {
@@ -407,22 +417,104 @@ final class GridOverlay {
 /// Cắt trong `draw` thì bo góc là một phần của nét vẽ nên luôn bền.
 final class ImageCanvas: NSView {
     var image: NSImage? { didSet { needsDisplay = true } }
-    /// Phủ kín và cắt bớt phần thừu, thay vì vừa khung giữ nguyên tỉ lệ.
-    var fill = false { didSet { needsDisplay = true } }
-    /// Bán kính bo góc, vẽ tay trong `draw(_:)`.
-    var cornerRadius: CGFloat = 0 { didSet { needsDisplay = true } }
-
-    override var frame: NSRect {
+    /// Phủ kín và cắt bớt phần thừa, thay vì vừa khung giữ nguyên tỉ lệ.
+    var fill = false {
         didSet {
-            if frame.size != oldValue.size {
+            needsDisplay = true
+            syncAnimLayer()
+        }
+    }
+    /// Bán kính bo góc, vẽ tay trong `draw(_:)` cho ảnh tĩnh và khớp `animLayer` khi phát động.
+    var cornerRadius: CGFloat = 0 {
+        didSet {
+            needsDisplay = true
+            syncAnimLayer()
+        }
+    }
+
+    /// Lớp GPU chuyên biệt cho ảnh động: đẩy trực tiếp `CGImage` vào `contents`
+    /// để bỏ qua hoàn toàn bước rasterize phần mềm `draw(_:)` mỗi frame.
+    /// Ẩn hoàn toàn với ảnh tĩnh (0% chi phí phát sinh).
+    private var animLayer: CALayer?
+
+    var hasAnimatedFrame: Bool {
+        guard let a = animLayer else { return false }
+        return !a.isHidden && a.contents != nil
+    }
+
+    func setAnimatedFrame(_ cg: CGImage?) {
+        let wasActive = hasAnimatedFrame
+        if let cg {
+            wantsLayer = true
+            let layerHost = self.layer
+            let al: CALayer
+            if let existing = animLayer {
+                al = existing
+            } else {
+                let created = CALayer()
+                created.backgroundColor = NSColor.clear.cgColor
+                layerHost?.addSublayer(created)
+                animLayer = created
+                al = created
+            }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            al.frame = bounds
+            al.contentsScale = window?.backingScaleFactor ?? 2.0
+            al.contentsGravity = fill ? .resizeAspectFill : .resizeAspect
+            al.cornerRadius = cornerRadius
+            al.cornerCurve = .continuous
+            al.masksToBounds = cornerRadius > 0
+            al.contents = cg
+            al.isHidden = false
+            CATransaction.commit()
+            if !wasActive {
+                needsDisplay = true
+            }
+        } else if let al = animLayer {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            al.contents = nil
+            al.isHidden = true
+            CATransaction.commit()
+            if wasActive {
                 needsDisplay = true
             }
         }
     }
 
-    override var isFlipped: Bool { true }
+    private func syncAnimLayer() {
+        guard let al = animLayer, !al.isHidden else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        al.frame = bounds
+        al.contentsScale = window?.backingScaleFactor ?? 2.0
+        al.contentsGravity = fill ? .resizeAspectFill : .resizeAspect
+        al.cornerRadius = cornerRadius
+        al.cornerCurve = .continuous
+        al.masksToBounds = cornerRadius > 0
+        CATransaction.commit()
+    }
+
+    override var frame: NSRect {
+        didSet {
+            if frame.size != oldValue.size {
+                needsDisplay = true
+                syncAnimLayer()
+            }
+        }
+    }
+
+    override func layout() {
+        super.layout()
+        syncAnimLayer()
+    }
 
     override func draw(_ dirtyRect: NSRect) {
+        // Khi `animLayer` đang hiển thị frame động trực tiếp trên GPU, không vẽ lại
+        // frame 0 bên dưới — vừa tránh bóng ma cho GIF/WebP/APNG có nền trong suốt,
+        // vừa giữ 0% chi phí vẽ phần mềm trong suốt lúc phát.
+        if hasAnimatedFrame { return }
         guard let img = image else { return }
         let sz = img.size
         guard sz.width > 0, sz.height > 0 else { return }
@@ -431,8 +523,6 @@ final class ImageCanvas: NSView {
             NSBezierPath(roundedRect: r, xRadius: cornerRadius,
                          yRadius: cornerRadius).addClip()
         }
-        // `isFlipped` nên `midY` của `bounds` vẫn là tâm — tính tâm là đủ, khỏi
-        // phải nhớ chiều trục.
         let k = fill ? max(r.width / sz.width, r.height / sz.height)
                      : min(r.width / sz.width, r.height / sz.height)
         let target = NSRect(x: r.midX - sz.width * k / 2,
@@ -518,7 +608,7 @@ final class EmptyStateView: NSView {
 
 /// Cửa sổ widget: bo tròn, có bóng, kéo tự do hoặc giữ 2s để khe lưới.
 final class WidgetWindow {
-    private let settings = Settings.shared
+    let settings: Settings
     let window: NSWindow
     let container: DraggableView
     let imageView: ImageCanvas
@@ -583,13 +673,49 @@ final class WidgetWindow {
     private weak var activeScreen: NSScreen?
     private var slotsImageSize: NSSize = .zero
 
+    /// Bộ phát ảnh động 2-frame siêu nhẹ trên nhân E-core.
+    let animatedPlayer = AnimatedPlayer()
+    private weak var activeAnimCanvas: ImageCanvas?
+    private var isHovering = false
+    private var animationEnvironmentPaused = false
+    private var isLowPowerMode = PowerMonitor.currentIsLowPowerMode()
+    private var isOnBattery = PowerMonitor.currentIsOnBattery()
+
     /// Đang giữ chuột hoặc đang kéo — AppController hoãn đổi ảnh lúc này để
     /// cửa sổ không bị giật khỏi tay người dùng.
     var busy: Bool { container.isPressed || container.isDragging || container.isResizing }
     var onLevelChanged: (() -> Void)?
     var onSizeChanged: (() -> Void)?
 
-    init() {
+    /// Trần độ phân giải dành riêng cho ảnh động (thấp hơn ảnh tĩnh để giữ RAM/GPU phẳng).
+    var animationDecodeMaxPixel: CGFloat {
+        min(displayMaxPixel, settings.animationQuality.maxPixel)
+    }
+
+    /// Trạng thái đang bị chốt tiết kiệm năng lượng tạm dừng ảnh động hay không (để hiển thị gợi ý trong menu).
+    var animationPowerThrottleReason: String? {
+        guard settings.animationMode != .off else { return nil }
+        if settings.animationPauseOnLowPower && isLowPowerMode {
+            return "Đang tạm nghỉ (Nguồn điện thấp)"
+        }
+        if settings.animationPauseOnBattery && isOnBattery {
+            return "Đang tạm nghỉ (Đang dùng pin)"
+        }
+        return nil
+    }
+
+    private(set) var isGhosted = false
+    private(set) var isUserHidden = false
+
+    /// Độ mờ hiệu dụng: khi bật Khoá xuyên chuột + Mờ khi rê chuột, hạ nhẹ xuống ~18% để thấy chữ bên dưới.
+    private var effectiveAlpha: CGFloat {
+        (isGhosted && settings.clickThrough && settings.ghostOnHover)
+            ? max(0.08, settings.opacity * 0.18)
+            : settings.opacity
+    }
+
+    init(settings: Settings = .shared) {
+        self.settings = settings
         let view = DraggableView(frame: NSRect(x: 0, y: 0, width: 440, height: 340))
         container = view
         view.wantsLayer = true
@@ -632,12 +758,14 @@ final class WidgetWindow {
         w.collectionBehavior = [.canJoinAllSpaces, .stationary, .ignoresCycle]
         w.hidesOnDeactivate = false
         w.alphaValue = settings.opacity
-        w.ignoresMouseEvents = false
+        w.ignoresMouseEvents = settings.clickThrough
         w.acceptsMouseMovedEvents = true
         w.enableCursorRects()
         w.orderOut(nil)
 
         let s = view.session
+        s.onBegin = { [weak self] in self?.syncAnimationPlayback() }
+        s.onEnd = { [weak self] in self?.syncAnimationPlayback() }
         s.onDrag = { [weak self] o in self?.dragFree(to: o) }
         s.onSnapDrag = { [weak self] o in self?.dragSnapped(to: o) }
         s.onDrop = { [weak self] r in self?.finishDrop(r) }
@@ -646,12 +774,22 @@ final class WidgetWindow {
         s.onArmed = { [weak self] in self?.armSnapMode() }
         view.onHover = { [weak self] hovering in
             guard let self else { return }
+            self.isHovering = hovering
             self.container.isHidden = false
             if !self.isEmptyState {
                 self.controls.isHidden = !hovering
             } else {
                 self.controls.isHidden = true
             }
+            // Nếu ảnh động đã chạy hết giới hạn vòng lặp và ngủ đông, rê chuột
+            // vào sẽ nhẹ nhàng đánh thức phát lại 1 lượt mới.
+            if hovering, self.settings.animationMode == .auto,
+               self.animatedPlayer.finishedLoops,
+               self.canAnimateUnderCurrentEnvironment() {
+                self.animatedPlayer.resetLoopsAndPlay()
+                return
+            }
+            self.syncAnimationPlayback()
         }
         s.onDoubleClick = { [weak self] in
             guard let self else { return }
@@ -662,6 +800,13 @@ final class WidgetWindow {
             }
         }
         view.registerForDraggedTypes([.fileURL])
+
+        animatedPlayer.onFrame = { [weak self] cg in
+            self?.activeAnimCanvas?.setAnimatedFrame(cg)
+        }
+        animatedPlayer.onReady = { [weak self] _ in
+            self?.syncAnimationPlayback()
+        }
 
         view.cornerAtPoint = { [weak self] p in
             self?.corner(at: p)
@@ -720,6 +865,7 @@ final class WidgetWindow {
         setOpacity(inactive, to: 0)
         inactive.isHidden = true
         inactive.image = nil
+        inactive.setAnimatedFrame(nil)
         inactive.layer?.contents = nil
     }
 
@@ -731,28 +877,14 @@ final class WidgetWindow {
     }
 
     /// Chuyển ảnh mềm: ảnh mới nằm ở lớp đang mờ, lớp cũ mờ dần.
-    ///
-    /// Chỉ animate `opacity` — không đụng `contents`, nên CoreAnimation không
-    /// phải rasterize lại gì cả. Đo được ~9ms CPU mỗi lần, không đáng kể so
-    /// với 30 giây giữa hai lần đổi ảnh.
-    ///
-    /// CHỈ mờ dần **một** lớp. Trước đây cả hai lớp cùng chạy `0→1` và `1→0`,
-    /// nên giữa chừng cả hai đều ở 0.5 và tổng độ đục là
-    /// `1 − (1−0,5)(1−0,5)` = **0,75** — widget mờ 25% một cái rồi mới đặc
-    /// lại, nháy thấy rõ.
-    ///
-    /// Cách sửa: lớp nhận ảnh mới được đặt ở 1.0 **ngay, không animate**, rồi
-    /// chỉ mờ lớp cũ. Vì thứ tự trên là `imageView` → `topView` (xem `init`),
-    /// lớp nhận ảnh mới buộc phải là lớp **dưới**; nếu không nó sẽ ở trên và
-    /// bật đục tức thì thành cắt hình chứ không phải chuyển mềm. Vì vậy sau mỗi
-    /// lần chuyển ta đưa lớp đang hiện lên trên, để lần sau lớp trống nằm ở
-    /// dưới — điều kiện để không bao giờ hụt sáng.
-    private func crossfade(to img: NSImage) {
+    @discardableResult
+    private func crossfade(to img: NSImage) -> ImageCanvas {
         // Lớp đang trong suốt nhận ảnh mới; lớp đang đục là ảnh cũ, sẽ mờ đi.
         let blank = (topView.layer?.opacity ?? 0) > 0.5 ? imageView : topView
         let shown = (blank === imageView) ? topView : imageView
 
         blank.isHidden = false
+        blank.setAnimatedFrame(nil)
         container.addSubview(blank, positioned: .below, relativeTo: shown)
         setContents(img, on: blank)
         blank.displayIfNeeded()          // vẽ ngay, không đợi vòng chạy kế
@@ -764,11 +896,13 @@ final class WidgetWindow {
             guard let shown, (shown.layer?.opacity ?? 0) == 0 else { return }
             shown.isHidden = true
             shown.image = nil
+            shown.setAnimatedFrame(nil)
             shown.layer?.contents = nil
             if let blank { shown.frame = blank.frame }
             self?.layoutControls()
             self?.updateShadowPath()
         }
+        return blank
     }
 
     /// Đặt opacity tức thì, không animate — ngược lại với `fade`.
@@ -852,7 +986,62 @@ final class WidgetWindow {
         }
     }
 
-    func applyOpacity() { window.alphaValue = settings.opacity }
+    func applyOpacity() { window.alphaValue = effectiveAlpha }
+
+    /// Áp dụng chế độ Khoá & Xuyên chuột (click-through).
+    func applyClickThrough() {
+        let locked = settings.clickThrough
+        window.ignoresMouseEvents = locked
+        if locked {
+            isHovering = false
+            setControlsVisible(false)
+            syncAnimationPlayback()
+        } else {
+            setGhosted(false, animated: true)
+        }
+    }
+
+    /// Làm mờ nhẹ khung khi con trỏ chuột đi ngang qua (chỉ có hiệu lực khi bật `clickThrough` + `ghostOnHover`).
+    func setGhosted(_ ghosted: Bool, animated: Bool = true) {
+        let effective = ghosted && settings.clickThrough && settings.ghostOnHover && !isUserHidden
+        guard isGhosted != effective else { return }
+        isGhosted = effective
+        let targetAlpha = effectiveAlpha
+        if animated {
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.18
+                ctx.timingFunction = CAMediaTimingFunction(name: .easeInEaseOut)
+                window.animator().alphaValue = targetAlpha
+            }
+        } else {
+            window.alphaValue = targetAlpha
+        }
+    }
+
+    /// Ẩn/hiện khung theo yêu cầu người dùng (0% CPU, 0 wake-up khi đang ẩn).
+    func setUserHidden(_ hidden: Bool) {
+        guard isUserHidden != hidden else { return }
+        isUserHidden = hidden
+        if hidden {
+            setGhosted(false, animated: false)
+            overlay.hide()
+            setControlsVisible(false)
+            window.orderOut(nil)
+            syncAnimationPlayback()
+        } else {
+            if currentURL != nil || isEmptyState {
+                window.alphaValue = effectiveAlpha
+                window.orderFrontRegardless()
+            }
+            syncAnimationPlayback()
+        }
+    }
+
+    /// Đóng hoàn toàn cửa sổ và giải phóng tài nguyên khi xoá một khung phụ.
+    func closeAndCleanup() {
+        clear()
+        window.close()
+    }
 
     /// Đổi tầng ngay khi người dùng đổi lựa chọn trong menu.
     func applyLevel() {
@@ -860,7 +1049,9 @@ final class WidgetWindow {
         overlay.setLevel(activeLevel)
         // `floating` cao hơn hẳn tầng desktop — cần orderFront lại mới nhận
         // đúng thứ tự vẽ sau khi đổi tầng.
-        window.orderFrontRegardless()
+        if !isUserHidden && (currentURL != nil || isEmptyState) {
+            window.orderFrontRegardless()
+        }
         Diag.describe(window, "  doi tang")
     }
 
@@ -996,12 +1187,15 @@ private func liftRoom(_ imageSize: NSSize) -> NSSize {
         // chứ không phải bo góc. Nới rộng đường bông bóng trước khi blur thì
         // kết quả sau blur mới tròn đúng như ảnh.
         let blur = CGFloat(l.shadowRadius)
-        let r = settings.frameStyle.imageCorner + blur * 0.75
+        let baseCorner = isEmptyState ? 18 : settings.frameStyle.outerCorner
+        let r = baseCorner > 4 ? baseCorner + blur * 0.75 : baseCorner + blur * 0.25
         let grow = blur * 0.35
-        let targetRect = isEmptyState ? emptyView.frame : targetImageRect
+        let targetRect = isEmptyState ? emptyView.frame : visualWidgetRect
+        let expanded = targetRect.insetBy(dx: -grow, dy: -grow)
+        let clampedR = min(r, min(expanded.width, expanded.height) / 2)
         l.shadowPath = CGPath(
-            roundedRect: targetRect.insetBy(dx: -grow, dy: -grow),
-            cornerWidth: r, cornerHeight: r, transform: nil)
+            roundedRect: expanded,
+            cornerWidth: clampedR, cornerHeight: clampedR, transform: nil)
     }
 
     /// Đặt cụm nút trong góc trên phải của vùng ảnh, chồm lên viền.
@@ -1027,14 +1221,18 @@ private func liftRoom(_ imageSize: NSSize) -> NSSize {
     /// mục" bị hỏng.
     func clear() {
         showToken += 1
+        animatedPlayer.unload()
+        activeAnimCanvas = nil
         isEmptyState = false
         emptyView.isHidden = true
         currentImage = nil
         currentURL = nil
         imageView.image = nil
+        imageView.setAnimatedFrame(nil)
         imageView.layer?.contents = nil
         imageView.isHidden = true
         topView.image = nil
+        topView.setAnimatedFrame(nil)
         topView.layer?.contents = nil
         topView.isHidden = true
         overlay.hide()
@@ -1045,14 +1243,18 @@ private func liftRoom(_ imageSize: NSSize) -> NSSize {
     /// Hiện màn hình chào/hướng dẫn khi chưa có ảnh nào.
     func showEmpty(onClick: (() -> Void)? = nil) {
         showToken += 1
+        animatedPlayer.unload()
+        activeAnimCanvas = nil
         isEmptyState = true
         onEmptyStateClick = onClick
         currentImage = nil
         currentURL = nil
         imageView.image = nil
+        imageView.setAnimatedFrame(nil)
         imageView.layer?.contents = nil
         imageView.isHidden = true
         topView.image = nil
+        topView.setAnimatedFrame(nil)
         topView.layer?.contents = nil
         topView.isHidden = true
         overlay.hide()
@@ -1062,8 +1264,10 @@ private func liftRoom(_ imageSize: NSSize) -> NSSize {
         applyAppearance()
         layout()
         emptyView.isHidden = false
-        window.alphaValue = settings.opacity
-        window.orderFrontRegardless()
+        window.alphaValue = effectiveAlpha
+        if !isUserHidden {
+            window.orderFrontRegardless()
+        }
     }
 
     func setPinned(_ p: Bool) { controls.isPinned = p }
@@ -1143,6 +1347,8 @@ private func liftRoom(_ imageSize: NSSize) -> NSSize {
     private func applyImage(_ img: NSImage, url: URL, size target: NSSize) {
         let center = NSPoint(x: window.frame.midX, y: window.frame.midY)
 
+        animatedPlayer.unload()
+
         let oldImageSize = imageSize
         currentImage = img
         currentURL = url
@@ -1153,8 +1359,8 @@ private func liftRoom(_ imageSize: NSSize) -> NSSize {
         layout(preserveOutgoingFrame: oldImageSize)
         // Đặt khung trước rồi mới mờ ảnh — nếu mờ trước, giữa lúc chuyển sẽ
         // thấy ảnh cũ ở khung cũ rồi nhảy sang khung mới.
-        crossfade(to: img)
-        window.alphaValue = settings.opacity
+        activeAnimCanvas = crossfade(to: img)
+        window.alphaValue = effectiveAlpha
 
         var f = window.frame
         f.origin = NSPoint(x: center.x - f.width / 2, y: center.y - f.height / 2)
@@ -1162,20 +1368,87 @@ private func liftRoom(_ imageSize: NSSize) -> NSSize {
         // Vị trí thực đã đổi theo kích thước ảnh mới — lưu lại để lần mở sau
         // không nhảy về chỗ cũ.
         settings.savedOrigin = window.frame.origin
-        window.orderFrontRegardless()
+        if !isUserHidden {
+            window.orderFrontRegardless()
+        }
 
         if !settled {
             settled = true
             settle()
             autoLiftIfOccluded()
         }
+
+        if settings.animationMode != .off {
+            animatedPlayer.load(url: url,
+                                maxPixel: animationDecodeMaxPixel,
+                                maxFPS: settings.animationMaxFPS,
+                                speed: settings.animationSpeed,
+                                loopLimit: settings.animationLoopLimit)
+        }
+    }
+
+    // MARK: - Điều phối ảnh động & tiết kiệm pin
+
+    private func canAnimateUnderCurrentEnvironment() -> Bool {
+        guard !isEmptyState, !isUserHidden, window.isVisible, !busy, !animationEnvironmentPaused else { return false }
+        if settings.animationPauseOnLowPower && isLowPowerMode { return false }
+        if settings.animationPauseOnBattery && isOnBattery { return false }
+        return true
+    }
+
+    func syncAnimationPlayback() {
+        guard animatedPlayer.hasAnimation, canAnimateUnderCurrentEnvironment() else {
+            animatedPlayer.setPlaying(false)
+            return
+        }
+        switch settings.animationMode {
+        case .off:
+            animatedPlayer.setPlaying(false)
+        case .hover:
+            if isHovering {
+                if animatedPlayer.finishedLoops {
+                    animatedPlayer.resetLoopsAndPlay()
+                } else {
+                    animatedPlayer.setPlaying(true)
+                }
+            } else {
+                animatedPlayer.setPlaying(false)
+            }
+        case .auto:
+            animatedPlayer.setPlaying(true)
+        }
+    }
+
+    func setAnimationEnvironmentPaused(_ paused: Bool) {
+        animationEnvironmentPaused = paused
+        syncAnimationPlayback()
+    }
+
+    func updatePowerState(lowPower: Bool, onBattery: Bool) {
+        isLowPowerMode = lowPower
+        isOnBattery = onBattery
+        syncAnimationPlayback()
+    }
+
+    /// Nạp lại ảnh động theo cấu hình mới (chế độ phát, FPS, chất lượng, tốc độ, vòng lặp).
+    func reloadAnimationForCurrentImage() {
+        animatedPlayer.unload()
+        imageView.setAnimatedFrame(nil)
+        topView.setAnimatedFrame(nil)
+        guard !isEmptyState, settings.animationMode != .off, let url = currentURL else { return }
+        activeAnimCanvas = (topView.layer?.opacity ?? 0) > 0.5 ? topView : imageView
+        animatedPlayer.load(url: url,
+                            maxPixel: animationDecodeMaxPixel,
+                            maxFPS: settings.animationMaxFPS,
+                            speed: settings.animationSpeed,
+                            loopLimit: settings.animationLoopLimit)
     }
 
     func applyAll() {
         applyAppearance()
         refreshImageLayer()
         layout()
-        window.alphaValue = settings.opacity
+        window.alphaValue = effectiveAlpha
     }
 
     // MARK: - Lưới
@@ -1370,11 +1643,13 @@ private var imageOrigin: NSPoint {
 
     func performResize(corner: ResizeCorner, initialEvent: NSEvent) {
         container.setResizing(true)
+        syncAnimationPlayback()
         defer {
             container.setResizing(false)
             container.currentCursorKind = .pointingHand
             window.invalidateCursorRects(for: container)
             NSCursor.pointingHand.set()
+            syncAnimationPlayback()
         }
 
         let resizeCursor: NSCursor = (corner == .topLeft || corner == .bottomRight)
@@ -1501,6 +1776,9 @@ private var imageOrigin: NSPoint {
                 self.currentImage = img
                 let active = (self.topView.layer?.opacity ?? 0) > 0.5 ? self.topView : self.imageView
                 self.setContents(img, on: active)
+            }
+            if animatedPlayer.hasAnimation {
+                reloadAnimationForCurrentImage()
             }
         }
 

@@ -22,14 +22,34 @@ mkdir -p "$APP/Contents/MacOS"
 # (LSMinimumSystemVersion). Không có cờ này, swiftc lấy target theo máy đang
 # build — build trên macOS 15 sẽ âm thầm sinh mã gọi API chỉ có ở 14/15, rồi
 # app chết ngay trên máy người dùng đang chạy 13.0.
-ARCH="$(uname -m)"
 MIN_MACOS="13.0"
+NATIVE_ONLY=false
+if [ "${1:-}" = "--native" ]; then
+  NATIVE_ONLY=true
+fi
 
-echo "==> Bien dich Swift ($ARCH-apple-macos$MIN_MACOS)..."
-swiftc -O -swift-version 5 \
-  -target "$ARCH-apple-macos$MIN_MACOS" \
-  -o "$APP/Contents/MacOS/LitePic" \
-  Sources/*.swift
+if [ "$NATIVE_ONLY" = true ]; then
+  ARCH="$(uname -m)"
+  echo "==> Bien dich Swift ($ARCH-apple-macos$MIN_MACOS)..."
+  swiftc -O -swift-version 5 \
+    -target "$ARCH-apple-macos$MIN_MACOS" \
+    -o "$APP/Contents/MacOS/LitePic" \
+    Sources/*.swift
+else
+  TMP_BIN="$(mktemp -d)"
+  trap 'rm -rf "$TMP_BIN"' EXIT
+  echo "==> Bien dich Universal Binary (arm64 + x86_64, macOS $MIN_MACOS+)..."
+  swiftc -O -swift-version 5 \
+    -target "arm64-apple-macos$MIN_MACOS" \
+    -o "$TMP_BIN/LitePic-arm64" \
+    Sources/*.swift
+  swiftc -O -swift-version 5 \
+    -target "x86_64-apple-macos$MIN_MACOS" \
+    -o "$TMP_BIN/LitePic-x86_64" \
+    Sources/*.swift
+  lipo -create -output "$APP/Contents/MacOS/LitePic" \
+    "$TMP_BIN/LitePic-arm64" "$TMP_BIN/LitePic-x86_64"
+fi
 
 cat > "$APP/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
